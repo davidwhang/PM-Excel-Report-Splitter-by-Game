@@ -39,32 +39,40 @@ def find_col(ws, header_row, col_name):
 
 def filter_sheet(ws, col_idx, data_start, game):
     """
-    Fast: collect matching rows, bulk-delete all data rows, re-append matches.
-    Stops scanning after 20 consecutive empty rows to avoid iterating 100k+ ghost rows.
+    Scan only real data rows (stop after 20 consecutive empty rows).
+    Delete only up to the last actual data row — avoids touching 100k ghost rows.
+    Then re-append only matching rows.
     """
     matching = []
+    last_data_row = data_start - 1
     consecutive_empty = 0
+    current_row = data_start
 
-    for row_vals in ws.iter_rows(min_row=data_start, values_only=True):
+    for row_cells in ws.iter_rows(min_row=data_start):
+        row_vals = [c.value for c in row_cells]
         if not any(v is not None for v in row_vals):
             consecutive_empty += 1
+            current_row += 1
             if consecutive_empty >= 20:
                 break
             continue
+
         consecutive_empty = 0
+        last_data_row = current_row
+        current_row += 1
+
         try:
-            ip_val = row_vals[col_idx - 1]  # col_idx is 1-based
+            ip_val = row_vals[col_idx - 1]
         except IndexError:
             ip_val = None
+
         if ip_val == game:
-            matching.append(list(row_vals))
+            matching.append(row_vals)
 
-    # Single bulk delete of all data rows
-    max_row = ws.max_row
-    if max_row >= data_start:
-        ws.delete_rows(data_start, max_row - data_start + 1)
+    # Only delete real data rows (not 100k ghost rows)
+    if last_data_row >= data_start:
+        ws.delete_rows(data_start, last_data_row - data_start + 1)
 
-    # Re-append only the matching rows
     for row_data in matching:
         ws.append(row_data)
 

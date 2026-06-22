@@ -4,6 +4,7 @@ import pandas as pd
 import re
 import zipfile
 import io
+import copy
 
 DATA_SHEETS = [
     {"name": "Data Pre Orders",   "header_excel_row": 3, "product_ip_col": "Product IP", "data_start_excel_row": 6},
@@ -40,8 +41,8 @@ def find_col(ws, header_row, col_name):
 def filter_sheet(ws, col_idx, data_start, game):
     """
     Scan only real data rows (stop after 20 consecutive empty rows).
-    Delete only up to the last actual data row — avoids touching 100k ghost rows.
-    Then re-append only matching rows.
+    Delete only up to the last actual data row — avoids touching ghost rows.
+    Re-append only matching rows.
     """
     matching = []
     last_data_row = data_start - 1
@@ -56,39 +57,21 @@ def filter_sheet(ws, col_idx, data_start, game):
             if consecutive_empty >= 20:
                 break
             continue
-
         consecutive_empty = 0
         last_data_row = current_row
         current_row += 1
-
         try:
             ip_val = row_vals[col_idx - 1]
         except IndexError:
             ip_val = None
-
         if ip_val == game:
             matching.append(row_vals)
 
-    # Only delete real data rows (not 100k ghost rows)
     if last_data_row >= data_start:
         ws.delete_rows(data_start, last_data_row - data_start + 1)
 
     for row_data in matching:
         ws.append(row_data)
-
-
-def process_game(file_bytes, game):
-    wb = openpyxl.load_workbook(io.BytesIO(file_bytes))
-    for cfg in DATA_SHEETS:
-        ws = next((wb[n] for n in wb.sheetnames if n.lower() == cfg["name"].lower()), None)
-        if not ws:
-            continue
-        col = find_col(ws, cfg["header_excel_row"], cfg["product_ip_col"])
-        if col:
-            filter_sheet(ws, col, cfg["data_start_excel_row"], game)
-    out = io.BytesIO()
-    wb.save(out)
-    return out.getvalue()
 
 
 # ── UI ────────────────────────────────────────────────────────────────────────
@@ -113,13 +96,32 @@ if uploaded:
     if st.button("Generate all reports", type="primary", use_container_width=True):
         progress = st.progress(0)
         status = st.empty()
-        zip_buffer = io.BytesIO()
 
+        # Load workbook ONCE — deep copy in memory for each game (much faster than re-parsing)
+        status.text("Loading workbook…")
+        wb_template = openpyxl.load_workbook(io.BytesIO(file_bytes))
+
+        zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
             for i, game in enumerate(games):
                 status.text(f"Processing {i + 1}/{len(games)}: {game}…")
-                game_bytes = process_game(file_bytes, game)
-                zf.writestr(f"{src_stem}_{sanitize(game)}.xlsx", game_bytes)
+
+                # Deep copy in memory — avoids re-parsing XML 31 times
+                wb = copy.deepcopy(wb_template)
+
+                for cfg in DATA_SHEETS:
+                    ws = next((wb[n] for n in wb.sheetnames if n.lower() == cfg["name"].lower()), None)
+                    if not ws:
+                        continue
+                    col = find_col(ws, cfg["header_excel_row"], cfg["product_ip_col"])
+                    if col:
+                        filter_sheet(ws, col, cfg["data_start_excel_row"], game)
+
+                out = io.BytesIO()
+                wb.save(out)
+                zf.writestr(f"{src_stem}_{sanitize(game)}.xlsx", out.getvalue())
+                del wb
+
                 progress.progress((i + 1) / len(games))
 
         zip_buffer.seek(0)

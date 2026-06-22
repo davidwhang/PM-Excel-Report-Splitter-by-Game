@@ -38,25 +38,35 @@ def find_col(ws, header_row, col_name):
 
 
 def filter_sheet(ws, col_idx, data_start, game):
+    """
+    Fast: collect matching rows, bulk-delete all data rows, re-append matches.
+    Stops scanning after 20 consecutive empty rows to avoid iterating 100k+ ghost rows.
+    """
+    matching = []
+    consecutive_empty = 0
+
+    for row_vals in ws.iter_rows(min_row=data_start, values_only=True):
+        if not any(v is not None for v in row_vals):
+            consecutive_empty += 1
+            if consecutive_empty >= 20:
+                break
+            continue
+        consecutive_empty = 0
+        try:
+            ip_val = row_vals[col_idx - 1]  # col_idx is 1-based
+        except IndexError:
+            ip_val = None
+        if ip_val == game:
+            matching.append(list(row_vals))
+
+    # Single bulk delete of all data rows
     max_row = ws.max_row
-    to_delete = []
-    for r in range(data_start, max_row + 1):
-        if ws.cell(r, col_idx).value != game:
-            to_delete.append(r)
-    if not to_delete:
-        return
-    # Group consecutive rows into ranges, delete bottom-up
-    groups = []
-    s = e = to_delete[0]
-    for r in to_delete[1:]:
-        if r == e + 1:
-            e = r
-        else:
-            groups.append((s, e))
-            s = e = r
-    groups.append((s, e))
-    for s, e in reversed(groups):
-        ws.delete_rows(s, e - s + 1)
+    if max_row >= data_start:
+        ws.delete_rows(data_start, max_row - data_start + 1)
+
+    # Re-append only the matching rows
+    for row_data in matching:
+        ws.append(row_data)
 
 
 def process_game(file_bytes, game):
